@@ -1,0 +1,2077 @@
+import React, { useState, useEffect, useMemo, useRef, Component } from 'react';
+import {
+  Trophy,
+  Shield,
+  Users,
+  MessageSquare,
+  Crown,
+  Home,
+  ListOrdered,
+  User,
+  Settings,
+  Lock,
+  Unlock,
+  Plus,
+  Trash2,
+  Edit2,
+  Check,
+  X,
+  Copy,
+  ExternalLink,
+  Upload,
+  Search,
+  Send,
+  ArrowRight,
+  Calendar,
+  Clock,
+  AlertCircle,
+  LogOut,
+  RefreshCw,
+  CreditCard,
+  Image as ImageIcon,
+  CheckCircle2,
+  XCircle,
+  ChevronRight
+} from 'lucide-react';
+
+// ==========================================
+// 1. STORAGE KEY & CONSTANTS
+// ==========================================
+const STORAGE_KEY = 'cr7_sportx_clean_v8';
+const ADMIN_PASS = 'TUSHOR7';
+
+const ROUND_ORDER_MAP = {
+  8: [
+    { key: 'qf', label: 'Quarterfinals', short: 'QF', count: 4 },
+    { key: 'sf', label: 'Semifinals', short: 'SF', count: 2 },
+    { key: 'final', label: 'Grand Final', short: 'FINAL', count: 1 }
+  ],
+  16: [
+    { key: 'r16', label: 'Round of 16', short: 'R16', count: 8 },
+    { key: 'qf', label: 'Quarterfinals', short: 'QF', count: 4 },
+    { key: 'sf', label: 'Semifinals', short: 'SF', count: 2 },
+    { key: 'final', label: 'Grand Final', short: 'FINAL', count: 1 }
+  ],
+  32: [
+    { key: 'r32', label: 'Round of 32', short: 'R32', count: 16 },
+    { key: 'r16', label: 'Round of 16', short: 'R16', count: 8 },
+    { key: 'qf', label: 'Quarterfinals', short: 'QF', count: 4 },
+    { key: 'sf', label: 'Semifinals', short: 'SF', count: 2 },
+    { key: 'final', label: 'Grand Final', short: 'FINAL', count: 1 }
+  ],
+  64: [
+    { key: 'r64', label: 'Round of 64', short: 'R64', count: 32 },
+    { key: 'r32', label: 'Round of 32', short: 'R32', count: 16 },
+    { key: 'r16', label: 'Round of 16', short: 'R16', count: 8 },
+    { key: 'qf', label: 'Quarterfinals', short: 'QF', count: 4 },
+    { key: 'sf', label: 'Semifinals', short: 'SF', count: 2 },
+    { key: 'final', label: 'Grand Final', short: 'FINAL', count: 1 }
+  ],
+  128: [
+    { key: 'r128', label: 'Round of 128', short: 'R128', count: 64 },
+    { key: 'r64', label: 'Round of 64', short: 'R64', count: 32 },
+    { key: 'r32', label: 'Round of 32', short: 'R32', count: 16 },
+    { key: 'r16', label: 'Round of 16', short: 'R16', count: 8 },
+    { key: 'qf', label: 'Quarterfinals', short: 'QF', count: 4 },
+    { key: 'sf', label: 'Semifinals', short: 'SF', count: 2 },
+    { key: 'final', label: 'Grand Final', short: 'FINAL', count: 1 }
+  ]
+};
+
+// ==========================================
+// 2. ERROR BOUNDARY (ZERO WHITE SCREEN)
+// ==========================================
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMsg: error?.message || 'Unexpected error' };
+  }
+  componentDidCatch(error, info) {
+    console.error('CR7 SportX ErrorBoundary caught:', error, info);
+  }
+  handleReset = () => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch (e) {
+      // ignore storage errors
+    }
+    this.setState({ hasError: false, errorMsg: '' });
+    if (typeof window !== 'undefined') window.location.reload();
+  };
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#07090F] text-white flex items-center justify-center p-6">
+          <div className="max-w-sm w-full bg-[#0F1420] border border-[#FF2A5F]/50 rounded-3xl p-6 text-center space-y-4">
+            <AlertCircle className="w-12 h-12 text-[#FF2A5F] mx-auto" />
+            <h2 className="text-lg font-black">App Reload Zaroori Hai</h2>
+            <p className="text-xs text-slate-400">
+              Temporary error: <span className="text-rose-300">{this.state.errorMsg}</span>
+            </p>
+            <button
+              onClick={this.handleReset}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00F0FF] to-[#FF2A5F] text-white font-black text-sm flex items-center justify-center gap-2"
+            >
+              <RefreshCw className="w-4 h-4" /> Reset App Data
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// ==========================================
+// 3. CLEAN BRACKET & SYNC HELPERS
+// ==========================================
+const createEmptyBracket = (maxSlots = 32) => {
+  const validSize = ROUND_ORDER_MAP[maxSlots] ? Number(maxSlots) : 32;
+  const defs = ROUND_ORDER_MAP[validSize];
+  const bracket = { size: validSize, champion: null };
+  defs.forEach((d) => {
+    bracket[d.key] = Array.from({ length: d.count }, (_, i) => ({
+      id: `${d.short}-${i + 1}`,
+      matchNo: i + 1,
+      p1: null,
+      p2: null,
+      winner: null,
+      pointsAwarded: false
+    }));
+  });
+  return bracket;
+};
+
+const addPlayerToOpenBracketSlot = (bracket, playerObj) => {
+  if (!bracket || !playerObj) return bracket;
+  const defs = ROUND_ORDER_MAP[bracket.size] || ROUND_ORDER_MAP[32];
+  const firstKey = defs[0].key;
+  const copy = JSON.parse(JSON.stringify(bracket));
+  const round = copy[firstKey] || [];
+  const alreadyIn = round.some((m) => m.p1?.id === playerObj.id || m.p2?.id === playerObj.id);
+  if (alreadyIn) return copy;
+  for (let i = 0; i < round.length; i += 1) {
+    if (!round[i].p1) {
+      round[i].p1 = playerObj;
+      break;
+    }
+    if (!round[i].p2) {
+      round[i].p2 = playerObj;
+      break;
+    }
+  }
+  return copy;
+};
+
+const syncMatchesWithBrackets = (tournamentsList = [], existingMatches = []) => {
+  const synced = [...existingMatches];
+  tournamentsList.forEach((t) => {
+    const defs = ROUND_ORDER_MAP[t.bracket?.size] || ROUND_ORDER_MAP[32];
+    defs.forEach((def) => {
+      const roundMatches = t.bracket?.[def.key] || [];
+      roundMatches.forEach((bm, idx) => {
+        if (!bm?.p1 || !bm?.p2) return;
+        const matchNo = bm.matchNo || idx + 1;
+        const existingIdx = synced.findIndex(
+          (m) =>
+            m.tournamentId === t.id &&
+            m.round === def.short &&
+            (m.matchNo === matchNo ||
+              (m.p1Id === bm.p1.id && m.p2Id === bm.p2.id) ||
+              (m.p1Id === bm.p2.id && m.p2Id === bm.p1.id))
+        );
+        if (existingIdx === -1) {
+          synced.push({
+            id: `match-${t.id}-${def.short}-${matchNo}`,
+            matchNo,
+            tournamentId: t.id,
+            tournamentTitle: t.title,
+            tournamentType: t.type,
+            round: def.short,
+            p1Id: bm.p1.id,
+            p1Name: bm.p1.name,
+            p1Insta: bm.p1.insta || bm.p1.name.toLowerCase(),
+            p2Id: bm.p2.id,
+            p2Name: bm.p2.name,
+            p2Insta: bm.p2.insta || bm.p2.name.toLowerCase(),
+            matchTime: t.matchDateTime || 'TBD',
+            chatEnabled: true,
+            winnerId: bm.winner?.id || '',
+            winnerName: bm.winner?.name || '',
+            status: bm.winner?.name ? 'Completed' : 'Scheduled',
+            screenshot: ''
+          });
+        } else if (bm.winner?.name && !synced[existingIdx].winnerName) {
+          synced[existingIdx] = {
+            ...synced[existingIdx],
+            winnerId: bm.winner.id,
+            winnerName: bm.winner.name,
+            status: 'Completed'
+          };
+        }
+      });
+    });
+  });
+  return synced;
+};
+
+// ==========================================
+// 4. CLEAN INITIAL STORE (ZERO FAKE DATA)
+// ==========================================
+const INITIAL_TOURNAMENTS = [
+  {
+    id: 't-free-32',
+    title: 'Free 32-Slot Cup',
+    type: 'Free',
+    fee: 0,
+    prizePool: '+16 Ranking PTS',
+    regLastDate: '1 Jan, 6:00 PM',
+    matchDateTime: '2 Jan, 8:00 PM',
+    maxSlots: 32,
+    status: 'Open',
+    winnerName: '',
+    winnerInsta: '',
+    rules:
+      '1. Free entry sirf approved Instagram followers ke liye.\n2. Har verified win par +16 Ranking Points milenge.\n3. Match ke baad result screenshot upload karna zaroori hai.',
+    bracket: createEmptyBracket(32)
+  },
+  {
+    id: 't-paid-32',
+    title: 'CR7 Pro Paid Cup',
+    type: 'Paid',
+    fee: 21,
+    prizePool: '₹201 1st Prize + ₹101 2nd Prize',
+    regLastDate: '1 Jan, 7:00 PM',
+    matchDateTime: '3 Jan, 9:00 PM',
+    maxSlots: 32,
+    status: 'Open',
+    winnerName: '',
+    winnerInsta: '',
+    rules:
+      '1. Entry fee ₹21 UPI se pay karein aur 12-digit UTR submit karein.\n2. Paid tournament mein 0 ranking points milte hain (Cash Prize Only).\n3. Reject hone par fresh register aur pay karna hoga.',
+    bracket: createEmptyBracket(32)
+  }
+];
+
+const INITIAL_STORE = {
+  settings: {
+    brandName: 'CR7 SportX',
+    logoImage: '',
+    upiId: 'deewana-02x@axl',
+    qrImage: '',
+    instaLink: 'https://instagram.com/cr7_sportx',
+    prize1: 'Cash Prize + Certificate + Gift',
+    prize2: 'Cash Prize + Certificate',
+    prize3: 'Gift + Certificate',
+    rules:
+      '1. Sirf approved Instagram followers hi join kar sakte hain.\n2. Profile banate waqt apna photo upload karna zaroori hai.\n3. Duplicate ya fake UTR submit karne par entry reject (remove) kar di jayegi.\n4. Free win = +16 Ranking PTS. Paid win = 0 Ranking PTS.\n5. Bracket mein dono players fix hote hi private SMS chat khul jayega.'
+  },
+  announcements: [
+    {
+      id: 'ann-welcome',
+      text: 'Welcome to CR7 SportX FC Mobile Community! Pehle Profile tab mein apna account banayein aur tournaments join karein.',
+      date: '30 Dec 2026'
+    }
+  ],
+  users: [],         // ZERO fake players
+  tournaments: INITIAL_TOURNAMENTS,
+  registrations: [], // ZERO fake registrations
+  payments: [],      // ZERO fake payments
+  matches: [],       // ZERO fake matches
+  chats: {},         // ZERO fake chats
+  currentUserId: null
+};
+
+const loadSafeStore = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL_STORE;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return INITIAL_STORE;
+    const tournaments = Array.isArray(parsed.tournaments) ? parsed.tournaments : INITIAL_TOURNAMENTS;
+    const matches = Array.isArray(parsed.matches) ? parsed.matches : [];
+    return {
+      ...INITIAL_STORE,
+      ...parsed,
+      settings: { ...INITIAL_STORE.settings, ...(parsed.settings || {}) },
+      announcements: Array.isArray(parsed.announcements) ? parsed.announcements : INITIAL_STORE.announcements,
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      tournaments,
+      registrations: Array.isArray(parsed.registrations) ? parsed.registrations : [],
+      payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+      matches: syncMatchesWithBrackets(tournaments, matches),
+      chats: parsed.chats && typeof parsed.chats === 'object' ? parsed.chats : {},
+      currentUserId: parsed.currentUserId || null
+    };
+  } catch (e) {
+    console.warn('localStorage load failed, using clean defaults:', e);
+    return INITIAL_STORE;
+  }
+};
+
+const saveSafeStore = (data) => {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch (e) {
+    console.warn('localStorage save failed:', e);
+  }
+};
+
+const compressImageToDataUrl = (file, maxWidth = 420, quality = 0.72) =>
+  new Promise((resolve, reject) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, maxWidth / (img.width || 1));
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.onerror = reject;
+        img.src = ev.target.result;
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    } catch (err) {
+      reject(err);
+    }
+  });
+
+const generateOrderId = () => `CR7-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+
+// ==========================================
+// 5. REUSABLE VISUAL COMPONENTS
+// ==========================================
+const DefaultBrandLogo = ({ className = 'w-10 h-10', brandShort = 'CR7' }) => (
+  <svg viewBox="0 0 120 120" className={`${className} shrink-0`} fill="none" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="cr7LogoGradV8" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#00F0FF" />
+        <stop offset="50%" stopColor="#FF2A5F" />
+        <stop offset="100%" stopColor="#FFB800" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M60 4L108 24V58C108 86 85 106 60 116C35 106 12 86 12 58V24L60 4Z"
+      fill="#0F1420"
+      stroke="url(#cr7LogoGradV8)"
+      strokeWidth="5"
+    />
+    <text x="60" y="64" textAnchor="middle" fill="#FFFFFF" fontSize="30" fontWeight="900" fontFamily="system-ui, sans-serif">
+      {(brandShort || 'CR7').slice(0, 3).toUpperCase()}
+    </text>
+    <text x="60" y="85" textAnchor="middle" fill="#00F0FF" fontSize="9" fontWeight="900" fontFamily="system-ui, sans-serif" letterSpacing="1.2">
+      COMMUNITY
+    </text>
+  </svg>
+);
+
+const QRPlaceholderSVG = ({ text = 'deewana-02x@axl' }) => (
+  <svg viewBox="0 0 200 200" className="w-44 h-44 mx-auto rounded-2xl bg-white p-2 shadow-2xl">
+    <rect x="10" y="10" width="48" height="48" rx="6" fill="#07090F" />
+    <rect x="18" y="18" width="32" height="32" rx="4" fill="#fff" />
+    <rect x="26" y="26" width="16" height="16" rx="2" fill="#FF2A5F" />
+    <rect x="142" y="10" width="48" height="48" rx="6" fill="#07090F" />
+    <rect x="150" y="18" width="32" height="32" rx="4" fill="#fff" />
+    <rect x="158" y="26" width="16" height="16" rx="2" fill="#00F0FF" />
+    <rect x="10" y="142" width="48" height="48" rx="6" fill="#07090F" />
+    <rect x="18" y="150" width="32" height="32" rx="4" fill="#fff" />
+    <rect x="26" y="158" width="16" height="16" rx="2" fill="#FFB800" />
+    {Array.from({ length: 9 }).map((_, r) =>
+      Array.from({ length: 9 }).map((__, c) => {
+        const skip = (r < 3 && c < 3) || (r < 3 && c > 5) || (r > 5 && c < 3);
+        const on = (r * 17 + c * 11 + text.length) % 3 !== 0;
+        if (skip || !on) return null;
+        return <rect key={`${r}-${c}`} x={20 + c * 18} y={20 + r * 18} width="12" height="12" rx="2" fill="#07090F" />;
+      })
+    )}
+    <circle cx="100" cy="100" r="22" fill="#07090F" stroke="#fff" strokeWidth="4" />
+    <text x="100" y="106" textAnchor="middle" fill="#FFB800" fontSize="13" fontWeight="900" fontFamily="sans-serif">
+      UPI
+    </text>
+  </svg>
+);
+
+const AvatarCircle = ({ user, size = 'w-10 h-10' }) => {
+  if (user?.avatar) {
+    return (
+      <img
+        src={user.avatar}
+        alt={user.fcName || user.name || 'Player'}
+        className={`${size} rounded-full object-cover border border-[#00F0FF]/40 shrink-0`}
+      />
+    );
+  }
+  const initial = (user?.fcName || user?.name || '?').slice(0, 1).toUpperCase();
+  return (
+    <div
+      className={`${size} rounded-full bg-gradient-to-br from-[#00F0FF]/25 to-[#FF2A5F]/25 border border-[#00F0FF]/40 flex items-center justify-center font-black text-white text-xs shrink-0`}
+    >
+      {initial}
+    </div>
+  );
+};
+
+// ==========================================
+// 6. MAIN APPLICATION
+// ==========================================
+function CR7SportXInner() {
+  const [store, setStore] = useState(() => loadSafeStore());
+
+  useEffect(() => {
+    saveSafeStore(store);
+  }, [store]);
+
+  const { settings, announcements, users, tournaments, registrations, payments, matches, chats, currentUserId } = store;
+  const updateStore = (fn) => setStore((prev) => fn(prev));
+
+  // Navigation & Filters
+  const [activeTab, setActiveTab] = useState('home');
+  const [tourneyFilter, setTourneyFilter] = useState('All');
+  const [matchTypeFilter, setMatchTypeFilter] = useState('Free'); // ONLY Free | Paid
+  const [champTypeFilter, setChampTypeFilter] = useState('Free'); // ONLY Free | Paid
+  const [rankSearch, setRankSearch] = useState('');
+  const [bracketTourneyId, setBracketTourneyId] = useState(tournaments[0]?.id || 't-free-32');
+  const [bracketRoundFilter, setBracketRoundFilter] = useState('All');
+  const [toast, setToast] = useState(null);
+  const [copiedId, setCopiedId] = useState('');
+
+  // Admin state
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [adminPassInput, setAdminPassInput] = useState('');
+  const [adminPassErr, setAdminPassErr] = useState('');
+  const [adminTab, setAdminTab] = useState('dashboard');
+  const [searchQ, setSearchQ] = useState('');
+  const [payFilter, setPayFilter] = useState('All');
+  const [newAnnouncement, setNewAnnouncement] = useState('');
+
+  // Modals
+  const [payModalTourney, setPayModalTourney] = useState(null);
+  const [rulesModalTourney, setRulesModalTourney] = useState(null);
+  const [orderId, setOrderId] = useState('');
+  const [utrInput, setUtrInput] = useState('');
+  const [utrErr, setUtrErr] = useState('');
+  const [chatMatch, setChatMatch] = useState(null);
+  const [chatInput, setChatInput] = useState('');
+  const chatEndRef = useRef(null);
+
+  // Tournament Create/Edit Form
+  const [editingTourneyId, setEditingTourneyId] = useState(null);
+  const [tForm, setTForm] = useState({
+    title: '',
+    type: 'Free',
+    fee: 0,
+    prizePool: '+16 Ranking PTS',
+    regLastDate: '1 Jan, 6:00 PM',
+    matchDateTime: '2 Jan, 8:00 PM',
+    maxSlots: 32,
+    rules: ''
+  });
+
+  // Profile Form
+  const me = useMemo(() => users.find((u) => u.id === currentUserId) || null, [users, currentUserId]);
+  const [regName, setRegName] = useState(me?.fcName || '');
+  const [regInsta, setRegInsta] = useState(me?.insta || '');
+  const [regAvatar, setRegAvatar] = useState(me?.avatar || '');
+
+  useEffect(() => {
+    setRegName(me?.fcName || '');
+    setRegInsta(me?.insta || '');
+    setRegAvatar(me?.avatar || '');
+  }, [me?.id]);
+
+  const showToast = (msg, type = 'success') => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 3200);
+  };
+
+  const copyText = (text, id) => {
+    try {
+      navigator.clipboard?.writeText(text);
+    } catch (e) {
+      // ignore clipboard errors
+    }
+    setCopiedId(id);
+    showToast('Copy ho gaya!');
+    setTimeout(() => setCopiedId(''), 1800);
+  };
+
+  useEffect(() => {
+    if (chatMatch) chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMatch, chats]);
+
+  // Admin unlock
+  const handleAdminUnlock = (e) => {
+    e.preventDefault();
+    if (adminPassInput === ADMIN_PASS) {
+      setAdminUnlocked(true);
+      setShowAdminModal(false);
+      setAdminPassInput('');
+      setAdminPassErr('');
+      setActiveTab('admin');
+      showToast('Admin Panel Unlock Ho Gaya!');
+    } else {
+      setAdminPassErr('Galat Password! Sahi password daalein.');
+    }
+  };
+
+  // Profile Handlers
+  const handleProfileAvatarPick = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 260, 0.72);
+      setRegAvatar(dataUrl);
+      showToast('Photo select ho gaya!');
+    } catch {
+      showToast('Image read error.', 'error');
+    }
+  };
+
+  const handleSaveOrRegisterProfile = (e) => {
+    e.preventDefault();
+    const cleanName = regName.trim();
+    const cleanInsta = regInsta.trim().replace(/^@/, '');
+    if (!cleanName || !cleanInsta) {
+      showToast('FC Mobile Name aur Instagram Username zaroori hai.', 'error');
+      return;
+    }
+    if (me) {
+      updateStore((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === me.id ? { ...u, fcName: cleanName, insta: cleanInsta, avatar: regAvatar || u.avatar } : u
+        )
+      }));
+      showToast('Profile update ho gaya!');
+    } else {
+      if (!regAvatar) {
+        showToast('Naye profile ke liye photo upload karna zaroori hai!', 'error');
+        return;
+      }
+      const newId = `u-${Date.now()}`;
+      const newUser = {
+        id: newId,
+        fcName: cleanName,
+        insta: cleanInsta,
+        avatar: regAvatar,
+        status: 'Pending',
+        points: 0,
+        wins: 0
+      };
+      updateStore((prev) => ({
+        ...prev,
+        users: [newUser, ...prev.users],
+        currentUserId: newId
+      }));
+      showToast('Profile register ho gaya! Admin approval ka wait karein.');
+    }
+  };
+
+  // Join Tournament Handlers
+  const handleJoinTournament = (t) => {
+    if (!me) {
+      showToast('Pehle Profile tab mein apna profile banayein!', 'error');
+      setActiveTab('profile');
+      return;
+    }
+    if (me.status !== 'Approved') {
+      showToast('Aapka account abhi Pending hai. Admin approve karne ke baad join karein!', 'error');
+      return;
+    }
+    if (registrations.some((r) => r.tournamentId === t.id && r.userId === me.id)) {
+      showToast('Aap pehle se joined hain!');
+      return;
+    }
+    if (t.type === 'Free') {
+      const playerObj = { id: me.id, name: me.fcName, insta: me.insta };
+      updateStore((prev) => {
+        const updatedTournaments = prev.tournaments.map((x) =>
+          x.id === t.id ? { ...x, bracket: addPlayerToOpenBracketSlot(x.bracket, playerObj) } : x
+        );
+        return {
+          ...prev,
+          tournaments: updatedTournaments,
+          registrations: [
+            ...prev.registrations,
+            { id: `reg-${Date.now()}`, tournamentId: t.id, userId: me.id, name: me.fcName, insta: me.insta }
+          ],
+          matches: syncMatchesWithBrackets(updatedTournaments, prev.matches)
+        };
+      });
+      showToast(`${t.title} mein One-Tap join ho gaya! Slot bracket mein add ho gaya.`);
+    } else {
+      setOrderId(generateOrderId());
+      setUtrInput('');
+      setUtrErr('');
+      setPayModalTourney(t);
+    }
+  };
+
+  const handleSubmitUtr = (e) => {
+    e.preventDefault();
+    const clean = utrInput.trim();
+    if (!/^\d{12}$/.test(clean)) {
+      setUtrErr('Sahi 12-digit UTR number daalein.');
+      return;
+    }
+    if (payments.some((p) => p.utr === clean)) {
+      setUtrErr('Duplicate UTR! Yeh UTR pehle se submit ho chuka hai.');
+      return;
+    }
+    updateStore((prev) => ({
+      ...prev,
+      payments: [
+        {
+          id: `pay-${Date.now()}`,
+          tournamentId: payModalTourney.id,
+          tournamentTitle: payModalTourney.title,
+          userId: me.id,
+          playerName: me.fcName,
+          insta: me.insta,
+          amount: Number(payModalTourney.fee),
+          orderId,
+          utr: clean,
+          status: 'Pending',
+          createdAt: new Date().toISOString()
+        },
+        ...prev.payments
+      ]
+    }));
+    setPayModalTourney(null);
+    showToast('UTR submit ho gaya! Admin verify karega.');
+  };
+
+  // Admin Payment & User Actions
+  const handleApprovePayment = (p) => {
+    const playerObj = { id: p.userId, name: p.playerName, insta: p.insta };
+    updateStore((prev) => {
+      const exists = prev.registrations.some((r) => r.tournamentId === p.tournamentId && r.userId === p.userId);
+      const updatedTournaments = prev.tournaments.map((t) =>
+        t.id === p.tournamentId ? { ...t, bracket: addPlayerToOpenBracketSlot(t.bracket, playerObj) } : t
+      );
+      return {
+        ...prev,
+        tournaments: updatedTournaments,
+        payments: prev.payments.map((x) => (x.id === p.id ? { ...x, status: 'Approved' } : x)),
+        registrations: exists
+          ? prev.registrations
+          : [...prev.registrations, { id: `reg-${Date.now()}`, tournamentId: p.tournamentId, userId: p.userId, name: p.playerName, insta: p.insta }],
+        matches: syncMatchesWithBrackets(updatedTournaments, prev.matches)
+      };
+    });
+    showToast(`${p.playerName} ka payment APPROVE ho gaya aur bracket mein add ho gaya!`);
+  };
+
+  const handleRejectAndRemovePayment = (p) => {
+    updateStore((prev) => ({
+      ...prev,
+      payments: prev.payments.filter((x) => x.id !== p.id),
+      registrations: prev.registrations.filter((r) => !(r.tournamentId === p.tournamentId && r.userId === p.userId))
+    }));
+    showToast(`${p.playerName} ka payment reject/remove ho gaya. Fresh register karna hoga.`, 'error');
+  };
+
+  const handleApproveUser = (u) => {
+    updateStore((prev) => ({
+      ...prev,
+      users: prev.users.map((x) => (x.id === u.id ? { ...x, status: 'Approved' } : x))
+    }));
+    showToast(`${u.fcName} approve ho gaya!`);
+  };
+
+  const handleRejectAndRemoveUser = (u) => {
+    updateStore((prev) => ({
+      ...prev,
+      users: prev.users.filter((x) => x.id !== u.id),
+      registrations: prev.registrations.filter((r) => r.userId !== u.id),
+      payments: prev.payments.filter((p) => p.userId !== u.id),
+      currentUserId: prev.currentUserId === u.id ? null : prev.currentUserId
+    }));
+    showToast(`${u.fcName} remove ho gaya. Fresh register karna hoga.`, 'error');
+  };
+
+  // Bracket Winner Advancement
+  const advanceBracketWinner = (tourneyId, roundKey, matchIdx, winnerObj) => {
+    if (!adminUnlocked || !winnerObj) return;
+    const tourney = tournaments.find((t) => t.id === tourneyId);
+    if (!tourney) return;
+    const defs = ROUND_ORDER_MAP[tourney.bracket?.size] || ROUND_ORDER_MAP[32];
+    const rPos = defs.findIndex((d) => d.key === roundKey);
+    const nextDef = rPos >= 0 && rPos < defs.length - 1 ? defs[rPos + 1] : null;
+    const isFree = tourney.type === 'Free';
+    const roundShort = defs[rPos]?.short || roundKey.toUpperCase();
+
+    updateStore((prev) => {
+      let shouldAwardPoints = false;
+      const updatedTournaments = prev.tournaments.map((t) => {
+        if (t.id !== tourneyId) return t;
+        const br = JSON.parse(JSON.stringify(t.bracket));
+        const match = br[roundKey][matchIdx];
+        if (!match.pointsAwarded && isFree) shouldAwardPoints = true;
+        match.winner = winnerObj;
+        match.pointsAwarded = true;
+        if (nextDef) {
+          const targetIdx = Math.floor(matchIdx / 2);
+          if (matchIdx % 2 === 0) br[nextDef.key][targetIdx].p1 = winnerObj;
+          else br[nextDef.key][targetIdx].p2 = winnerObj;
+        } else {
+          br.champion = winnerObj;
+        }
+        return {
+          ...t,
+          bracket: br,
+          ...(nextDef === null ? { status: 'Completed', winnerName: winnerObj.name, winnerInsta: winnerObj.insta } : {})
+        };
+      });
+
+      const updatedUsers = shouldAwardPoints
+        ? prev.users.map((u) => (u.id === winnerObj.id ? { ...u, points: (u.points || 0) + 16, wins: (u.wins || 0) + 1 } : u))
+        : prev.users;
+
+      const updatedMatches = prev.matches.map((m) => {
+        if (m.tournamentId === tourneyId && m.round === roundShort && (m.matchNo === matchIdx + 1 || m.p1Id === winnerObj.id || m.p2Id === winnerObj.id)) {
+          return { ...m, winnerId: winnerObj.id, winnerName: winnerObj.name, status: 'Completed' };
+        }
+        return m;
+      });
+
+      return {
+        ...prev,
+        tournaments: updatedTournaments,
+        users: updatedUsers,
+        matches: syncMatchesWithBrackets(updatedTournaments, updatedMatches)
+      };
+    });
+
+    showToast(isFree ? `${winnerObj.name} advance! (+16 PTS)` : `${winnerObj.name} advance! (Paid: 0 PTS)`);
+  };
+
+  // Tournament Create/Edit/Delete
+  const handleSaveTournament = (e) => {
+    e.preventDefault();
+    if (!tForm.title.trim()) return;
+    const slotCount = Number(tForm.maxSlots);
+    const feeVal = tForm.type === 'Free' ? 0 : Number(tForm.fee || 0);
+    if (editingTourneyId) {
+      updateStore((prev) => ({
+        ...prev,
+        tournaments: prev.tournaments.map((t) => {
+          if (t.id !== editingTourneyId) return t;
+          return {
+            ...t,
+            title: tForm.title.trim(),
+            type: tForm.type,
+            fee: feeVal,
+            prizePool: tForm.prizePool.trim(),
+            regLastDate: tForm.regLastDate.trim(),
+            matchDateTime: tForm.matchDateTime.trim(),
+            maxSlots: slotCount,
+            rules: tForm.rules.trim() || t.rules,
+            bracket: t.maxSlots !== slotCount ? createEmptyBracket(slotCount) : t.bracket
+          };
+        })
+      }));
+      showToast('Tournament update ho gaya!');
+      setEditingTourneyId(null);
+    } else {
+      const newT = {
+        id: `t-${Date.now()}`,
+        title: tForm.title.trim(),
+        type: tForm.type,
+        fee: feeVal,
+        prizePool: tForm.prizePool.trim() || (tForm.type === 'Free' ? '+16 Ranking PTS' : 'Cash Prize'),
+        regLastDate: tForm.regLastDate.trim(),
+        matchDateTime: tForm.matchDateTime.trim(),
+        maxSlots: slotCount,
+        status: 'Open',
+        winnerName: '',
+        winnerInsta: '',
+        rules: tForm.rules.trim() || settings.rules,
+        bracket: createEmptyBracket(slotCount)
+      };
+      updateStore((prev) => ({ ...prev, tournaments: [...prev.tournaments, newT] }));
+      showToast(`Naya ${slotCount}-Slot tournament ban gaya!`);
+    }
+    setTForm({ title: '', type: 'Free', fee: 0, prizePool: '+16 Ranking PTS', regLastDate: '1 Jan, 6:00 PM', matchDateTime: '2 Jan, 8:00 PM', maxSlots: 32, rules: '' });
+  };
+
+  // Private Match Chat
+  const handleSendChat = (e) => {
+    e.preventDefault();
+    if (!chatInput.trim() || !chatMatch) return;
+    const isParticipant = me && (me.id === chatMatch.p1Id || me.id === chatMatch.p2Id);
+    if (!adminUnlocked && !isParticipant) {
+      showToast('Sirf match ke 2 players aur Admin SMS kar sakte hain.', 'error');
+      return;
+    }
+    if (!adminUnlocked && !chatMatch.chatEnabled) {
+      showToast('Admin ne yeh chat abhi band rakha hai.', 'error');
+      return;
+    }
+    const msgObj = {
+      id: `c-${Date.now()}`,
+      senderId: adminUnlocked ? 'admin' : me.id,
+      senderName: adminUnlocked ? `ADMIN (${settings.brandName})` : me.fcName,
+      text: chatInput.trim(),
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    };
+    updateStore((prev) => ({
+      ...prev,
+      chats: {
+        ...prev.chats,
+        [chatMatch.id]: [...(prev.chats[chatMatch.id] || []), msgObj]
+      }
+    }));
+    setChatInput('');
+  };
+
+  const handleUploadScreenshot = async (matchId, e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 600, 0.72);
+      updateStore((prev) => ({
+        ...prev,
+        matches: prev.matches.map((m) => (m.id === matchId ? { ...m, screenshot: dataUrl } : m))
+      }));
+      showToast('Result screenshot upload ho gaya!');
+    } catch {
+      showToast('Upload error.', 'error');
+    }
+  };
+
+  const handleBrandLogoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 220, 0.8);
+      updateStore((prev) => ({ ...prev, settings: { ...prev.settings, logoImage: dataUrl } }));
+      showToast('Brand Logo save ho gaya!');
+    } catch {
+      showToast('Logo upload error.', 'error');
+    }
+  };
+
+  const handleQrUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 420, 0.8);
+      updateStore((prev) => ({ ...prev, settings: { ...prev.settings, qrImage: dataUrl } }));
+      showToast('QR Code save ho gaya!');
+    } catch {
+      showToast('QR upload error.', 'error');
+    }
+  };
+
+  // Derived Values
+  const leaderboard = useMemo(() => [...users].sort((a, b) => (b.points || 0) - (a.points || 0)), [users]);
+  const totalCollection = payments.filter((p) => p.status === 'Approved').reduce((s, p) => s + Number(p.amount || 0), 0);
+  const pendingPayCount = payments.filter((p) => p.status === 'Pending').length;
+  const champions = tournaments.filter((t) => t.winnerName);
+  const activeBracketTourney = tournaments.find((t) => t.id === bracketTourneyId) || tournaments[0] || null;
+  const activeRoundDefs = activeBracketTourney
+    ? ROUND_ORDER_MAP[activeBracketTourney.bracket?.size] || ROUND_ORDER_MAP[32]
+    : ROUND_ORDER_MAP[32];
+  const getUserObj = (id) => users.find((u) => u.id === id);
+  const getMatchType = (m) => m.tournamentType || tournaments.find((x) => x.id === m.tournamentId)?.type || 'Free';
+
+  const navTabs = [
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'tournaments', label: 'Tournaments', icon: Trophy },
+    { id: 'bracket', label: 'Bracket', icon: ListOrdered },
+    { id: 'matches', label: 'Matches', icon: MessageSquare },
+    { id: 'champions', label: 'Champions', icon: Crown },
+    { id: 'ranking', label: 'Ranking', icon: Trophy },
+    { id: 'profile', label: 'Profile', icon: User }
+  ];
+
+  const renderBracketMatch = (m, roundKey, idx, isFree) => {
+    const isWinnerSet = Boolean(m.winner?.name);
+    const matchupNo = m.matchNo || idx + 1;
+    return (
+      <div
+        key={m.id}
+        className={`w-60 shrink-0 bg-[#0F1420] border rounded-xl p-2.5 shadow-lg ${
+          isWinnerSet ? 'border-emerald-500/50' : 'border-[#1E2638]'
+        }`}
+      >
+        <div className="flex items-center justify-between mb-1.5 px-1">
+          <span className="text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
+            <span className="px-1.5 py-0.5 rounded bg-[#00F0FF]/15 border border-[#00F0FF]/30 text-[#00F0FF]">{matchupNo}.</span>
+            <span className="text-slate-400">{m.id.split('-')[0]}</span>
+          </span>
+          {m.pointsAwarded && (
+            <span className={`text-[9px] font-black ${isFree ? 'text-[#FFB800]' : 'text-slate-400'}`}>
+              {isFree ? '+16 PTS' : '0 PTS'}
+            </span>
+          )}
+        </div>
+        {[
+          { player: m.p1, slot: 'P1' },
+          { player: m.p2, slot: 'P2' }
+        ].map(({ player, slot }) => {
+          const isWinner = isWinnerSet && player && m.winner.id === player.id;
+          return (
+            <button
+              key={slot}
+              disabled={!adminUnlocked || !player}
+              onClick={() => advanceBracketWinner(activeBracketTourney.id, roundKey, idx, player)}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left text-xs mb-1 last:mb-0 border transition active:scale-[0.98] ${
+                isWinner
+                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-black'
+                  : player
+                  ? 'bg-[#07090F] border-[#1E2638] text-white hover:border-[#00F0FF]/60'
+                  : 'bg-[#07090F]/50 border-slate-900 text-slate-500 cursor-default'
+              }`}
+            >
+              <span className="truncate font-bold">{player ? player.name : 'TBD'}</span>
+              {isWinner ? (
+                <Crown className="w-3.5 h-3.5 text-[#FFB800] shrink-0" />
+              ) : adminUnlocked && player ? (
+                <ChevronRight className="w-3.5 h-3.5 text-[#00F0FF] shrink-0" />
+              ) : null}
+            </button>
+          );
+        })}
+        {isWinnerSet && (
+          <div className="mt-1.5 px-2 py-1 rounded-lg bg-[#FFB800]/10 border border-[#FFB800]/30 text-[9px] font-black text-[#FFB800] truncate text-center">
+            Winner: {m.winner.name} {isFree ? '(+16 PTS)' : ''}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-[#07090F] text-slate-100 font-sans pb-14 selection:bg-[#FF2A5F] selection:text-white">
+      <style>{`
+        @keyframes cr7FadeInUp {
+          from { opacity: 0; transform: translateY(8px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes cr7GlowPulse {
+          0%, 100% { box-shadow: 0 0 0 0 rgba(255, 184, 0, 0.2); }
+          50% { box-shadow: 0 0 14px 1px rgba(255, 184, 0, 0.4); }
+        }
+        .cr7-fade-in { animation: cr7FadeInUp 0.22s ease-out both; }
+        .cr7-glow-gold { animation: cr7GlowPulse 2.6s ease-in-out infinite; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      `}</style>
+
+      {/* Ambient background glow */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+        <div className="absolute -top-32 -left-24 w-96 h-96 bg-[#00F0FF]/10 rounded-full blur-[130px]" />
+        <div className="absolute top-1/3 -right-24 w-96 h-96 bg-[#FF2A5F]/10 rounded-full blur-[130px]" />
+      </div>
+
+      {/* Toast */}
+      {toast && (
+        <div className="fixed top-28 left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-sm cr7-fade-in">
+          <div
+            className={`px-4 py-3 rounded-xl border backdrop-blur-xl shadow-2xl flex items-center gap-2.5 text-xs font-bold ${
+              toast.type === 'error'
+                ? 'bg-rose-950/95 border-[#FF2A5F]/60 text-rose-200'
+                : 'bg-cyan-950/95 border-[#00F0FF]/60 text-cyan-100'
+            }`}
+          >
+            {toast.type === 'error' ? <XCircle className="w-4 h-4 text-[#FF2A5F] shrink-0" /> : <CheckCircle2 className="w-4 h-4 text-[#00F0FF] shrink-0" />}
+            <span>{toast.msg}</span>
+          </div>
+        </div>
+      )}
+
+      {/* STICKY HEADER + TOP NAV */}
+      <header className="sticky top-0 z-40 bg-[#07090F]/95 backdrop-blur-xl border-b border-[#1E2638]">
+        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+          <button onClick={() => setActiveTab('home')} className="flex items-center gap-2.5 text-left active:scale-[0.98] transition">
+            {settings.logoImage ? (
+              <img src={settings.logoImage} alt={settings.brandName} className="w-9 h-9 rounded-xl object-cover border border-[#00F0FF]/40" />
+            ) : (
+              <DefaultBrandLogo className="w-9 h-9" brandShort={settings.brandName} />
+            )}
+            <div>
+              <h1 className="text-base font-black tracking-tight text-white leading-none">{settings.brandName}</h1>
+              <p className="text-[9px] font-black uppercase tracking-[0.2em] text-[#FFB800] mt-0.5">FC MOBILE COMMUNITY</p>
+            </div>
+          </button>
+
+          <button
+            onClick={() => (adminUnlocked ? setActiveTab('admin') : setShowAdminModal(true))}
+            className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 border transition active:scale-95 ${
+              activeTab === 'admin'
+                ? 'bg-[#FFB800] text-black border-[#FFB800]'
+                : 'bg-[#FFB800]/10 text-[#FFB800] border-[#FFB800]/40 hover:bg-[#FFB800]/20'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Admin
+          </button>
+        </div>
+
+        <nav className="max-w-5xl mx-auto px-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {navTabs.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setActiveTab(t.id)}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black whitespace-nowrap border transition active:scale-95 shrink-0 ${
+                  active
+                    ? 'bg-gradient-to-r from-[#00F0FF] to-[#FF2A5F] text-white border-transparent shadow-[0_0_12px_rgba(0,240,255,0.28)]'
+                    : 'bg-[#0F1420] text-slate-400 border-[#1E2638] hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* MAIN CONTENT */}
+      <main key={activeTab} className="relative z-10 max-w-5xl mx-auto px-4 pt-5 space-y-5 cr7-fade-in">
+        {/* HOME */}
+        {activeTab === 'home' && (
+          <div className="space-y-5">
+            <div className="rounded-3xl bg-gradient-to-br from-[#0F1420] via-[#0B1120] to-[#230B1A] border border-[#00F0FF]/30 p-6 shadow-2xl">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#00F0FF]/10 border border-[#00F0FF]/30 text-[#00F0FF] text-[10px] font-black uppercase tracking-wider mb-3">
+                <Trophy className="w-3.5 h-3.5" /> Official FC Mobile Tournaments
+              </div>
+              <h2 className="text-2xl sm:text-4xl font-black text-white leading-tight">
+                Jeeto{' '}
+                <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#00F0FF] via-[#FF2A5F] to-[#FFB800]">
+                  {settings.brandName}
+                </span>
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-400 mt-2 max-w-lg leading-relaxed">
+                Free tournaments mein +16 ranking points jeetein! Paid tournaments mein cash prize pool. Real players register aur approve hone ke baad bracket aur private SMS chat automatic open honge.
+              </p>
+              <div className="flex flex-wrap gap-2.5 mt-5">
+                <a
+                  href={settings.instaLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#FF2A5F] to-[#FFB800] text-white font-black text-xs shadow-lg active:scale-95 transition"
+                >
+                  <ExternalLink className="w-4 h-4" /> Join Instagram community
+                </a>
+                <button
+                  onClick={() => setActiveTab('tournaments')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#00F0FF]/10 border border-[#00F0FF]/40 text-[#00F0FF] font-black text-xs active:scale-95 transition"
+                >
+                  <Trophy className="w-4 h-4" /> View Tournaments
+                </button>
+                <button
+                  onClick={() => setActiveTab('profile')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#FFB800]/15 border border-[#FFB800]/40 text-[#FFB800] font-black text-xs active:scale-95 transition"
+                >
+                  <User className="w-4 h-4" /> {me ? 'My Profile' : 'Create Profile'}
+                </button>
+              </div>
+            </div>
+
+            {tournaments.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {tournaments.slice(0, 2).map((t) => {
+                  const isFree = t.type === 'Free';
+                  const joined = registrations.filter((r) => r.tournamentId === t.id).length;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`bg-[#0F1420] border rounded-2xl p-4 flex flex-col justify-between ${
+                        isFree ? 'border-[#00F0FF]/35' : 'border-[#FF2A5F]/40'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className={`text-[9px] font-black uppercase px-2.5 py-0.5 rounded-full ${isFree ? 'bg-[#00F0FF]/15 text-[#00F0FF]' : 'bg-[#FF2A5F]/15 text-[#FF2A5F]'}`}>
+                            {isFree ? `FREE • ${joined}/${t.maxSlots}` : `₹${t.fee} • ${joined}/${t.maxSlots}`}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-400">{isFree ? '+16 Ranking PTS' : '0 Ranking PTS'}</span>
+                        </div>
+                        <h3 className="text-base font-black text-white mt-2">{t.title}</h3>
+                        <p className="text-xs text-[#FFB800] font-bold mt-0.5">{t.prizePool}</p>
+                        <p className="text-[11px] text-slate-400 mt-1">Last Reg: {t.regLastDate} • Match: {t.matchDateTime}</p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setTourneyFilter(t.type);
+                          setActiveTab('tournaments');
+                        }}
+                        className={`w-full mt-4 py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 active:scale-[0.98] transition ${
+                          isFree ? 'bg-[#00F0FF]/15 border border-[#00F0FF]/40 text-[#00F0FF]' : 'bg-[#FF2A5F]/20 border border-[#FF2A5F]/50 text-[#FF2A5F]'
+                        }`}
+                      >
+                        {isFree ? 'Free Join (+16 PTS)' : `Pay ₹${t.fee} & Join`} <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-[#FFB800]" /> Live Announcements
+              </h3>
+              {announcements.length === 0 ? (
+                <div className="bg-[#0F1420] border border-[#1E2638] rounded-xl p-4 text-xs text-slate-400 text-center">
+                  Abhi koi announcement nahi hai.
+                </div>
+              ) : (
+                announcements.map((a) => (
+                  <div key={a.id} className="bg-[#0F1420] border-l-4 border-l-[#00F0FF] border border-[#1E2638] rounded-xl p-3.5">
+                    <p className="text-xs sm:text-sm text-white font-medium">{a.text}</p>
+                    <p className="text-[10px] text-slate-500 mt-1">{a.date}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TOURNAMENTS */}
+        {activeTab === 'tournaments' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-black text-white flex items-center gap-2">
+                <Trophy className="w-5 h-5 text-[#FFB800]" /> Free & Paid Tournaments
+              </h2>
+              <div className="flex gap-1 bg-[#0F1420] p-1 rounded-xl border border-[#1E2638]">
+                {['All', 'Free', 'Paid'].map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setTourneyFilter(f)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-black transition ${tourneyFilter === f ? 'bg-[#00F0FF] text-black' : 'text-slate-400'}`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(() => {
+              const filtered = tournaments.filter((t) => tourneyFilter === 'All' || t.type === tourneyFilter);
+              if (filtered.length === 0) {
+                return (
+                  <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-8 text-center text-xs text-slate-400">
+                    Abhi koi {tourneyFilter === 'All' ? '' : tourneyFilter} tournament available nahi hai.
+                  </div>
+                );
+              }
+              return (
+                <div className="grid gap-4 md:grid-cols-2">
+                  {filtered.map((t) => {
+                    const isFree = t.type === 'Free';
+                    const joinedCount = registrations.filter((r) => r.tournamentId === t.id).length;
+                    const isJoined = me && registrations.some((r) => r.tournamentId === t.id && r.userId === me.id);
+                    const myPay = me ? payments.find((p) => p.tournamentId === t.id && p.userId === me.id) : null;
+                    return (
+                      <div
+                        key={t.id}
+                        className={`bg-[#0F1420] rounded-2xl p-5 border flex flex-col justify-between ${isFree ? 'border-[#00F0FF]/35' : 'border-[#FF2A5F]/40'}`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between mb-3">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${isFree ? 'bg-[#00F0FF]/15 text-[#00F0FF]' : 'bg-[#FF2A5F]/15 text-[#FF2A5F]'}`}>
+                              {isFree ? 'FREE • +16 PTS' : `₹${t.fee} • NO RANKING PTS`}
+                            </span>
+                            <div className="flex items-center gap-3 text-[11px] font-bold">
+                              <button onClick={() => setRulesModalTourney(t)} className="text-slate-300 hover:text-white flex items-center gap-1">
+                                <AlertCircle className="w-3.5 h-3.5 text-[#FF2A5F]" /> Rules
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setBracketTourneyId(t.id);
+                                  setBracketRoundFilter('All');
+                                  setActiveTab('bracket');
+                                }}
+                                className="text-[#00F0FF] flex items-center gap-1"
+                              >
+                                <ListOrdered className="w-3.5 h-3.5" /> Bracket
+                              </button>
+                            </div>
+                          </div>
+
+                          <h3 className="text-lg font-black text-white">{t.title}</h3>
+                          <p className="text-xs font-bold text-[#FFB800] mt-1">{t.prizePool}</p>
+                          <div className="mt-3 text-xs text-slate-400 space-y-1.5">
+                            <p className="flex items-center gap-2"><Calendar className="w-3.5 h-3.5 text-[#FF2A5F]" /> Reg Last Date: <strong className="text-white">{t.regLastDate}</strong></p>
+                            <p className="flex items-center gap-2"><Clock className="w-3.5 h-3.5 text-[#00F0FF]" /> Match Date & Time: <strong className="text-white">{t.matchDateTime}</strong></p>
+                            <p className="flex items-center gap-2"><Users className="w-3.5 h-3.5" /> Slots: <strong className="text-white">{joinedCount} / {t.maxSlots}</strong></p>
+                          </div>
+                          {t.winnerName && (
+                            <div className="mt-3 p-2.5 rounded-xl bg-[#FFB800]/10 border border-[#FFB800]/50 text-xs flex items-center gap-2 cr7-glow-gold">
+                              <Crown className="w-4 h-4 text-[#FFB800] shrink-0" />
+                              <span>Winner: <strong className="text-white">{t.winnerName}</strong> {isFree && <span className="text-[#FFB800] font-black">(+16 PTS)</span>}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-4">
+                          {isJoined ? (
+                            <div className="w-full py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-black text-center">Slot Confirmed</div>
+                          ) : myPay ? (
+                            <div className="w-full py-2 px-3 rounded-xl border bg-amber-500/10 border-amber-500/40 text-amber-300 text-xs font-bold text-center">
+                              Payment {myPay.status} • UTR: {myPay.utr}
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => handleJoinTournament(t)}
+                              className={`w-full py-2.5 rounded-xl text-sm font-black shadow-lg active:scale-[0.98] transition ${
+                                isFree ? 'bg-[#00F0FF] text-black' : 'bg-gradient-to-r from-[#FF2A5F] to-[#FFB800] text-white'
+                              }`}
+                            >
+                              {isFree ? 'One-Tap Free Join' : `Pay ₹${t.fee} & Join`}
+                            </button>
+                          )}
+                          <p className="text-[10px] text-slate-500 text-center mt-2">
+                            {isFree
+                              ? 'Approved followers one-tap join kar sakte hain.'
+                              : 'UTR submit hone ke baad Admin verify karega.'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* BRACKET */}
+        {activeTab === 'bracket' && (
+          <div className="space-y-4">
+            {!activeBracketTourney ? (
+              <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-8 text-center text-xs text-slate-400">
+                Abhi koi tournament bracket nahi hai. Admin panel se tournament banayein.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-lg font-black text-white flex items-center gap-2">
+                    <ListOrdered className="w-5 h-5 text-[#00F0FF]" /> {activeBracketTourney.maxSlots}-Slot Bracket
+                  </h2>
+                  <select
+                    value={bracketTourneyId}
+                    onChange={(e) => {
+                      setBracketTourneyId(e.target.value);
+                      setBracketRoundFilter('All');
+                    }}
+                    className="bg-[#0F1420] border border-[#1E2638] rounded-xl px-3 py-2 text-xs font-bold text-white"
+                  >
+                    {tournaments.map((t) => (
+                      <option key={t.id} value={t.id}>{t.title} ({t.maxSlots} Slots)</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  <button
+                    onClick={() => setBracketRoundFilter('All')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-black whitespace-nowrap border ${
+                      bracketRoundFilter === 'All' ? 'bg-[#00F0FF] text-black border-[#00F0FF]' : 'bg-[#0F1420] text-slate-400 border-[#1E2638]'
+                    }`}
+                  >
+                    Full Bracket
+                  </button>
+                  {activeRoundDefs.map((r) => (
+                    <button
+                      key={r.key}
+                      onClick={() => setBracketRoundFilter(r.key)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-black whitespace-nowrap border ${
+                        bracketRoundFilter === r.key ? 'bg-[#00F0FF] text-black border-[#00F0FF]' : 'bg-[#0F1420] text-slate-400 border-[#1E2638]'
+                      }`}
+                    >
+                      {r.short} ({r.count})
+                    </button>
+                  ))}
+                </div>
+
+                {adminUnlocked && (
+                  <div className="px-3 py-2 rounded-xl bg-[#FFB800]/10 border border-[#FFB800]/40 text-[#FFB800] text-[11px] font-bold">
+                    Admin Mode: Real players add hone ke baad kisi bhi naam par tap karein next round mein bhejne ke liye (
+                    {activeBracketTourney.type === 'Free' ? 'FREE: +16 PTS added once' : 'PAID: 0 Ranking PTS'}).
+                  </div>
+                )}
+
+                <div className="flex gap-5 overflow-x-auto pb-6 pt-2">
+                  {activeRoundDefs
+                    .filter((r) => bracketRoundFilter === 'All' || bracketRoundFilter === r.key)
+                    .map((r, rIdx) => (
+                      <div key={r.key} className="space-y-2.5 shrink-0">
+                        <p className="text-[11px] font-black uppercase tracking-widest text-[#00F0FF] text-center">
+                          {r.label} ({r.count})
+                        </p>
+                        <div className="space-y-2.5" style={{ paddingTop: bracketRoundFilter === 'All' ? `${rIdx * 16}px` : '0px' }}>
+                          {(activeBracketTourney.bracket?.[r.key] || []).map((m, idx) =>
+                            renderBracketMatch(m, r.key, idx, activeBracketTourney.type === 'Free')
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* MATCHES & SMS CHAT */}
+        {activeTab === 'matches' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-black text-white flex items-center gap-2">
+                <MessageSquare className="w-5 h-5 text-[#FF2A5F]" /> My Matches & SMS Chat
+              </h2>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#00F0FF]/10 border border-[#00F0FF]/30 text-[#00F0FF] text-[10px] font-black">
+                <Lock className="w-3 h-3" /> Private: 2 Players + Admin Only
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: 'Free', label: 'Free Matches (+16 PTS)' },
+                { id: 'Paid', label: 'Paid Matches (Prize)' }
+              ].map((pill) => (
+                <button
+                  key={pill.id}
+                  onClick={() => setMatchTypeFilter(pill.id)}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-black border transition active:scale-95 ${
+                    matchTypeFilter === pill.id
+                      ? pill.id === 'Free'
+                        ? 'bg-[#00F0FF] text-black border-[#00F0FF]'
+                        : 'bg-[#FF2A5F] text-white border-[#FF2A5F]'
+                      : 'bg-[#0F1420] text-slate-400 border-[#1E2638]'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            {(() => {
+              const visibleMatches = (adminUnlocked ? matches : matches.filter((m) => me && (m.p1Id === me.id || m.p2Id === me.id))).filter(
+                (m) => getMatchType(m) === matchTypeFilter
+              );
+              if (visibleMatches.length === 0) {
+                return (
+                  <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-8 text-center space-y-2">
+                    <MessageSquare className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="text-sm font-black text-white">Abhi koi {matchTypeFilter} match pair nahi hua hai</p>
+                    <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                      Jab dono real players bracket mein slot book karenge (aur Paid ke liye Admin UTR approve karega), tab unka private match aur SMS chat yahan automatic aa jayega.
+                    </p>
+                  </div>
+                );
+              }
+              return visibleMatches.map((m, idx) => {
+                const isFreeMatch = getMatchType(m) === 'Free';
+                const p1 = getUserObj(m.p1Id);
+                const p2 = getUserObj(m.p2Id);
+                return (
+                  <div key={m.id} className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-lg bg-[#00F0FF]/15 border border-[#00F0FF]/30 text-[#00F0FF] font-black">
+                          {m.matchNo || idx + 1}.
+                        </span>
+                        <span className="font-bold text-slate-300">{m.tournamentTitle} • {m.round}</span>
+                      </div>
+                      <span className="text-[#FFB800] font-bold flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" /> {m.matchTime}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 bg-[#07090F] border border-[#1E2638] rounded-xl p-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AvatarCircle user={p1 || { name: m.p1Name }} size="w-9 h-9" />
+                        <div className="min-w-0">
+                          <p className="font-black text-white text-xs truncate">{m.p1Name}</p>
+                          <p className="text-[10px] text-slate-400 truncate">@{m.p1Insta}</p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-black text-[#FF2A5F] px-2">VS</span>
+                      <div className="flex items-center gap-2 min-w-0 justify-end text-right">
+                        <div className="min-w-0">
+                          <p className="font-black text-white text-xs truncate">{m.p2Name}</p>
+                          <p className="text-[10px] text-slate-400 truncate">@{m.p2Insta}</p>
+                        </div>
+                        <AvatarCircle user={p2 || { name: m.p2Name }} size="w-9 h-9" />
+                      </div>
+                    </div>
+
+                    {m.winnerName && (
+                      <div className="px-3 py-2 rounded-xl bg-[#FFB800]/10 border border-[#FFB800]/40 text-[#FFB800] text-xs font-black flex items-center justify-center gap-2 cr7-glow-gold">
+                        <Crown className="w-4 h-4" />
+                        Winner: {m.winnerName} {isFreeMatch ? '(+16 PTS)' : ''}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        disabled={!m.chatEnabled && !adminUnlocked}
+                        onClick={() => setChatMatch(m)}
+                        className={`py-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 active:scale-[0.98] transition ${
+                          m.chatEnabled || adminUnlocked
+                            ? 'bg-[#00F0FF]/15 border-[#00F0FF]/50 text-[#00F0FF]'
+                            : 'bg-slate-900 border-[#1E2638] text-slate-500'
+                        }`}
+                      >
+                        {m.chatEnabled || adminUnlocked ? <MessageSquare className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        {m.chatEnabled ? 'SMS Chat' : adminUnlocked ? 'Admin Chat' : 'Chat Locked'}
+                      </button>
+                      <label className="py-2.5 rounded-xl bg-[#FF2A5F]/15 border border-[#FF2A5F]/40 text-[#FF2A5F] text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition">
+                        <Upload className="w-3.5 h-3.5" /> Result Screenshot
+                        <input type="file" accept="image/*" className="hidden" onChange={(e) => handleUploadScreenshot(m.id, e)} />
+                      </label>
+                    </div>
+                    {m.screenshot && (
+                      <img src={m.screenshot} alt="Result Screenshot" className="w-full max-h-56 object-contain rounded-xl border border-[#1E2638] bg-black" />
+                    )}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        )}
+
+        {/* CHAMPIONS */}
+        {activeTab === 'champions' && (() => {
+          const shownChamps = champions.filter((c) => c.type === champTypeFilter);
+          const isFreeView = champTypeFilter === 'Free';
+          return (
+            <div className="space-y-5">
+              <div className="rounded-3xl bg-gradient-to-br from-[#2A1B05] via-[#0F1420] to-[#260917] border border-[#FFB800]/50 p-6 shadow-2xl cr7-glow-gold">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFB800]/15 border border-[#FFB800]/40 text-[#FFB800] text-[10px] font-black uppercase tracking-wider mb-3">
+                  <Crown className="w-3.5 h-3.5" /> Official Hall of Champions
+                </div>
+                <h2 className="text-2xl sm:text-4xl font-black text-white">
+                  <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#FFB800] via-[#FF2A5F] to-[#00F0FF]">
+                    {settings.brandName} Champions
+                  </span>
+                </h2>
+                <p className="text-xs sm:text-sm text-amber-200/80 mt-1.5">
+                  Free aur Paid tournament winners yahan alag-alag show honge.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  onClick={() => setChampTypeFilter('Free')}
+                  className={`py-3 px-3 rounded-2xl text-[11px] font-black uppercase border transition active:scale-95 flex items-center justify-center gap-1.5 ${
+                    isFreeView ? 'bg-[#00F0FF] text-black border-[#00F0FF]' : 'bg-[#0F1420] text-slate-400 border-[#1E2638]'
+                  }`}
+                >
+                  <Trophy className="w-4 h-4 shrink-0" />
+                  <span>FREE CHAMPIONS (+16 PTS)</span>
+                </button>
+                <button
+                  onClick={() => setChampTypeFilter('Paid')}
+                  className={`py-3 px-3 rounded-2xl text-[11px] font-black uppercase border transition active:scale-95 flex items-center justify-center gap-1.5 ${
+                    !isFreeView ? 'bg-gradient-to-r from-[#FF2A5F] to-[#FFB800] text-white border-[#FFB800]/60' : 'bg-[#0F1420] text-slate-400 border-[#1E2638]'
+                  }`}
+                >
+                  <Crown className="w-4 h-4 shrink-0" />
+                  <span>PAID CHAMPIONS (PRIZE)</span>
+                </button>
+              </div>
+
+              {shownChamps.length === 0 ? (
+                <div className={`bg-[#0F1420] border border-dashed rounded-2xl p-8 text-center text-xs text-slate-400 ${isFreeView ? 'border-[#00F0FF]/35' : 'border-[#FFB800]/35'}`}>
+                  {isFreeView ? 'Free tournament champion abhi declare nahi hua hai.' : 'Paid tournament champion abhi declare nahi hua hai.'}
+                </div>
+              ) : (
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {shownChamps.map((c) => (
+                    <div key={c.id} className={`bg-[#0F1420] border rounded-2xl p-5 flex items-center justify-between ${isFreeView ? 'border-[#00F0FF]/50' : 'border-[#FFB800]/60 cr7-glow-gold'}`}>
+                      <div>
+                        <span className={`text-[10px] font-black uppercase ${isFreeView ? 'text-[#00F0FF]' : 'text-[#FFB800]'}`}>{c.title}</span>
+                        <p className="text-2xl font-black text-white mt-1">{c.winnerName}</p>
+                        <p className={`text-xs ${isFreeView ? 'text-[#00F0FF]' : 'text-[#FFB800]'}`}>@{c.winnerInsta}</p>
+                      </div>
+                      {isFreeView ? <Trophy className="w-10 h-10 text-[#00F0FF]" /> : <Crown className="w-10 h-10 text-[#FFB800]" />}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* RANKING (STAIR-STEP PODIUM + CLEAN EMPTY STATE) */}
+        {activeTab === 'ranking' && (() => {
+          const top1 = leaderboard[0] || null;
+          const top2 = leaderboard[1] || null;
+          const top3 = leaderboard[2] || null;
+          const filteredLeaderboard = leaderboard.filter(
+            (u) =>
+              u.fcName.toLowerCase().includes(rankSearch.toLowerCase()) ||
+              u.insta.toLowerCase().includes(rankSearch.toLowerCase())
+          );
+          return (
+            <div className="space-y-5">
+              <div className="bg-gradient-to-r from-[#FFB800]/15 via-[#0F1420] to-[#00F0FF]/10 border border-[#FFB800]/40 rounded-2xl p-5 flex items-center justify-between">
+                <div>
+                  <h2 className="text-lg font-black text-white">3-Month Points Leaderboard</h2>
+                  <p className="text-xs text-[#FFB800] mt-0.5">Points sirf FREE tournaments ke wins se (+16 PTS). Paid = 0 PTS.</p>
+                </div>
+                <Trophy className="w-8 h-8 text-[#FFB800] shrink-0" />
+              </div>
+
+              <div className="bg-[#0F1420] border border-[#1E2638] rounded-3xl pt-7 px-3 pb-0 overflow-hidden shadow-2xl">
+                <div className="grid grid-cols-3 gap-2 sm:gap-4 items-end">
+                  <div className="flex flex-col items-center text-center">
+                    <div className="p-0.5 rounded-full bg-gradient-to-b from-slate-200 to-emerald-500 mb-2">
+                      <AvatarCircle user={top2 || { name: '2' }} size="w-12 h-12 sm:w-14 sm:h-14" />
+                    </div>
+                    <p className="text-xs sm:text-sm font-black text-white truncate max-w-full px-1">{top2 ? top2.fcName : 'Open'}</p>
+                    <p className="text-xs font-black text-slate-300 mt-0.5 mb-2.5">{top2 ? `${top2.points || 0} PTS` : '0 PTS'}</p>
+                    <div className="w-full h-24 sm:h-28 rounded-t-2xl bg-gradient-to-b from-emerald-500/80 to-emerald-950 border-t-4 border-slate-200 flex items-center justify-center shadow-lg">
+                      <span className="text-4xl font-black text-white">2</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-center text-center">
+                    <Crown className="w-7 h-7 text-[#FFB800] mb-1" />
+                    <div className="p-1 rounded-full bg-gradient-to-b from-[#FFB800] to-amber-600 mb-2 cr7-glow-gold">
+                      <AvatarCircle user={top1 || { name: '1' }} size="w-16 h-16 sm:w-20 sm:h-20" />
+                    </div>
+                    <p className="text-xs sm:text-base font-black text-white truncate max-w-full px-1">{top1 ? top1.fcName : 'Open'}</p>
+                    <p className="text-sm font-black text-[#FFB800] mt-0.5 mb-2.5">{top1 ? `${top1.points || 0} PTS` : '0 PTS'}</p>
+                    <div className="w-full h-36 sm:h-44 rounded-t-2xl bg-gradient-to-b from-emerald-500 to-emerald-950 border-t-4 border-[#FFB800] flex items-center justify-center shadow-[0_-4px_24px_rgba(255,184,0,0.2)]">
+                      <span className="text-5xl font-black text-[#FFB800]">1</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-center text-center">
+                    <div className="p-0.5 rounded-full bg-gradient-to-b from-amber-500 to-emerald-700 mb-2">
+                      <AvatarCircle user={top3 || { name: '3' }} size="w-11 h-11 sm:w-13 sm:h-13" />
+                    </div>
+                    <p className="text-xs sm:text-sm font-black text-white truncate max-w-full px-1">{top3 ? top3.fcName : 'Open'}</p>
+                    <p className="text-xs font-black text-amber-400 mt-0.5 mb-2.5">{top3 ? `${top3.points || 0} PTS` : '0 PTS'}</p>
+                    <div className="w-full h-20 rounded-t-2xl bg-gradient-to-b from-emerald-500/60 to-emerald-950 border-t-4 border-amber-500 flex items-center justify-center shadow-lg">
+                      <span className="text-3xl font-black text-white/95">3</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="bg-[#0F1420] border border-[#FFB800]/40 rounded-xl p-2.5">
+                  <p className="text-[10px] font-black text-[#FFB800]">1ST PRIZE</p>
+                  <p className="text-[10px] text-slate-300 mt-0.5 leading-snug">{settings.prize1}</p>
+                </div>
+                <div className="bg-[#0F1420] border border-slate-400/40 rounded-xl p-2.5">
+                  <p className="text-[10px] font-black text-slate-200">2ND PRIZE</p>
+                  <p className="text-[10px] text-slate-300 mt-0.5 leading-snug">{settings.prize2}</p>
+                </div>
+                <div className="bg-[#0F1420] border border-amber-600/40 rounded-xl p-2.5">
+                  <p className="text-[10px] font-black text-amber-400">3RD PRIZE</p>
+                  <p className="text-[10px] text-slate-300 mt-0.5 leading-snug">{settings.prize3}</p>
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                <input
+                  value={rankSearch}
+                  onChange={(e) => setRankSearch(e.target.value)}
+                  placeholder="Search player..."
+                  className="w-full bg-[#0F1420] border border-[#1E2638] rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#00F0FF]/50"
+                />
+              </div>
+
+              {filteredLeaderboard.length === 0 ? (
+                <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-8 text-center text-xs text-slate-400">
+                  {users.length === 0
+                    ? 'Abhi koi player register nahi hua hai. Pehle player banne ke liye Profile tab mein register karein!'
+                    : 'Search se koi player nahi mila.'}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredLeaderboard.map((u) => {
+                    const realRank = leaderboard.findIndex((x) => x.id === u.id) + 1;
+                    return (
+                      <div key={u.id} className="bg-[#0F1420] border border-[#1E2638] rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className={`w-7 h-7 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${realRank === 1 ? 'bg-[#FFB800] text-black' : realRank === 2 ? 'bg-slate-300 text-black' : realRank === 3 ? 'bg-amber-600 text-white' : 'bg-slate-800 text-slate-300'}`}>
+                            #{realRank}
+                          </span>
+                          <AvatarCircle user={u} size="w-9 h-9" />
+                          <div className="min-w-0">
+                            <p className="font-black text-white text-sm truncate">{u.fcName}</p>
+                            <p className="text-[10px] text-slate-400 truncate">@{u.insta} • {u.wins || 0} Free Wins</p>
+                          </div>
+                        </div>
+                        <span className="text-sm font-black text-[#00F0FF] shrink-0">{u.points || 0} PTS</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* PROFILE */}
+        {activeTab === 'profile' && (
+          <div className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-5 space-y-5">
+            <div className="flex items-center gap-4">
+              <AvatarCircle user={{ fcName: regName || me?.fcName, avatar: regAvatar }} size="w-16 h-16" />
+              <div>
+                <h2 className="text-lg font-black text-white">{me ? me.fcName : 'Create Player Profile'}</h2>
+                <p className="text-xs text-[#00F0FF]">{me ? `@${me.insta}` : 'Instagram username only (no phone number)'}</p>
+                {me && (
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Status:{' '}
+                    <span className={me.status === 'Approved' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                      {me.status}
+                    </span>{' '}
+                    • Points: <span className="text-white font-bold">{me.points || 0}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveOrRegisterProfile} className="space-y-3">
+              <label className="flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#00F0FF]/10 border border-dashed border-[#00F0FF]/50 text-[#00F0FF] text-xs font-black cursor-pointer">
+                <ImageIcon className="w-4 h-4" />
+                {regAvatar ? 'Profile Photo Selected (Change)' : 'Upload Profile Photo (Mandatory)'}
+                <input type="file" accept="image/*" className="hidden" onChange={handleProfileAvatarPick} />
+              </label>
+              <input
+                required
+                value={regName}
+                onChange={(e) => setRegName(e.target.value)}
+                placeholder="FC Mobile Name"
+                className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-4 py-2.5 text-sm text-white"
+              />
+              <input
+                required
+                value={regInsta}
+                onChange={(e) => setRegInsta(e.target.value)}
+                placeholder="Instagram Username (e.g. cr7_sportx)"
+                className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-4 py-2.5 text-sm text-white"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#00F0FF] to-[#FF2A5F] text-white font-black text-sm active:scale-[0.98] transition">
+                {me ? 'Update Profile' : 'Register Profile'}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* ADMIN PANEL */}
+        {activeTab === 'admin' && adminUnlocked && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-black text-[#FFB800] flex items-center gap-2">
+                <Shield className="w-5 h-5" /> Admin Command Center
+              </h2>
+              <button
+                onClick={() => {
+                  setAdminUnlocked(false);
+                  setActiveTab('home');
+                }}
+                className="text-xs text-rose-400 font-bold flex items-center gap-1"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Logout Admin
+              </button>
+            </div>
+
+            <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              {['dashboard', 'payments', 'tournaments', 'matches', 'users', 'settings'].map((tab) => (
+                <button
+                  key={tab}
+                  onClick={() => setAdminTab(tab)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black capitalize whitespace-nowrap ${
+                    adminTab === tab ? 'bg-[#FFB800] text-black' : 'bg-[#0F1420] text-slate-400 border border-[#1E2638]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+
+            {adminTab === 'dashboard' && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-4">
+                  <p className="text-[11px] text-slate-400">Total Users</p>
+                  <p className="text-2xl font-black text-white mt-1">{users.length}</p>
+                </div>
+                <div className="bg-[#0F1420] border border-[#FFB800]/30 rounded-2xl p-4">
+                  <p className="text-[11px] text-slate-400">Pending Payments</p>
+                  <p className="text-2xl font-black text-[#FFB800] mt-1">{pendingPayCount}</p>
+                </div>
+                <div className="bg-[#0F1420] border border-[#00F0FF]/30 rounded-2xl p-4">
+                  <p className="text-[11px] text-slate-400">Active Matches</p>
+                  <p className="text-2xl font-black text-[#00F0FF] mt-1">{matches.length}</p>
+                </div>
+                <div className="bg-[#0F1420] border border-emerald-500/30 rounded-2xl p-4">
+                  <p className="text-[11px] text-slate-400">Total Collection</p>
+                  <p className="text-2xl font-black text-emerald-400 mt-1">₹{totalCollection}</p>
+                </div>
+              </div>
+            )}
+
+            {adminTab === 'payments' && (
+              <div className="space-y-3">
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                    <input value={searchQ} onChange={(e) => setSearchQ(e.target.value)} placeholder="Search Name ya UTR..." className="w-full bg-[#0F1420] border border-[#1E2638] rounded-xl pl-8 pr-3 py-2 text-xs text-white" />
+                  </div>
+                  <select value={payFilter} onChange={(e) => setPayFilter(e.target.value)} className="bg-[#0F1420] border border-[#1E2638] rounded-xl px-3 py-2 text-xs text-white">
+                    <option value="All">All</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Approved">Approved</option>
+                  </select>
+                </div>
+                {(() => {
+                  const list = payments.filter(
+                    (p) =>
+                      (payFilter === 'All' || p.status === payFilter) &&
+                      (p.playerName.toLowerCase().includes(searchQ.toLowerCase()) || p.utr.includes(searchQ))
+                  );
+                  if (list.length === 0) {
+                    return (
+                      <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-6 text-center text-xs text-slate-400">
+                        Abhi koi payment request nahi hai.
+                      </div>
+                    );
+                  }
+                  return list.map((p) => (
+                    <div key={p.id} className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-4 space-y-2 text-xs">
+                      <div className="flex justify-between font-black">
+                        <span className="text-white">{p.playerName}</span>
+                        <span className="text-[#FFB800]">₹{p.amount}</span>
+                      </div>
+                      <p className="text-slate-400 font-mono">UTR: <span className="text-white">{p.utr}</span> • Order: {p.orderId}</p>
+                      <p className="font-bold text-slate-300">
+                        Status: <span className={p.status === 'Approved' ? 'text-emerald-400' : 'text-amber-400'}>{p.status}</span>
+                      </p>
+                      {p.status === 'Pending' && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button onClick={() => handleApprovePayment(p)} className="py-2 rounded-xl bg-emerald-500 text-white font-black">Approve</button>
+                          <button onClick={() => handleRejectAndRemovePayment(p)} className="py-2 rounded-xl bg-[#FF2A5F] text-white font-black">Reject (Remove)</button>
+                        </div>
+                      )}
+                    </div>
+                  ));
+                })()}
+              </div>
+            )}
+
+            {adminTab === 'tournaments' && (
+              <div className="space-y-4">
+                <form onSubmit={handleSaveTournament} className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-4 space-y-2.5 text-xs">
+                  <p className="font-black text-white flex items-center gap-1.5">
+                    {editingTourneyId ? <Edit2 className="w-3.5 h-3.5 text-[#FFB800]" /> : <Plus className="w-3.5 h-3.5 text-[#00F0FF]" />}
+                    {editingTourneyId ? 'Edit Tournament' : 'Create Tournament'}
+                  </p>
+                  <input required value={tForm.title} onChange={(e) => setTForm({ ...tForm, title: e.target.value })} placeholder="Tournament Name" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  <div className="grid grid-cols-3 gap-2">
+                    <select value={tForm.type} onChange={(e) => setTForm({ ...tForm, type: e.target.value, fee: e.target.value === 'Free' ? 0 : 21 })} className="bg-[#07090F] border border-[#1E2638] rounded-xl px-2 py-2 text-white">
+                      <option value="Free">Free (+16 PTS)</option>
+                      <option value="Paid">Paid (0 PTS)</option>
+                    </select>
+                    <input type="number" value={tForm.fee} onChange={(e) => setTForm({ ...tForm, fee: e.target.value })} placeholder="Fee ₹" className="bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                    <select value={tForm.maxSlots} onChange={(e) => setTForm({ ...tForm, maxSlots: Number(e.target.value) })} className="bg-[#07090F] border border-[#1E2638] rounded-xl px-2 py-2 text-white">
+                      <option value={8}>8 Slots</option>
+                      <option value={16}>16 Slots</option>
+                      <option value={32}>32 Slots</option>
+                      <option value={64}>64 Slots</option>
+                      <option value={128}>128 Slots</option>
+                    </select>
+                  </div>
+                  <input value={tForm.prizePool} onChange={(e) => setTForm({ ...tForm, prizePool: e.target.value })} placeholder="Prize Pool" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input value={tForm.regLastDate} onChange={(e) => setTForm({ ...tForm, regLastDate: e.target.value })} placeholder="Reg Last Date" className="bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                    <input value={tForm.matchDateTime} onChange={(e) => setTForm({ ...tForm, matchDateTime: e.target.value })} placeholder="Match Date & Time" className="bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  </div>
+                  <textarea value={tForm.rules} onChange={(e) => setTForm({ ...tForm, rules: e.target.value })} placeholder="Tournament Rules (optional)" rows={2} className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  <button type="submit" className="w-full py-2.5 rounded-xl bg-[#00F0FF] text-black font-black">
+                    {editingTourneyId ? 'Update Tournament' : 'Create Tournament'}
+                  </button>
+                </form>
+
+                {tournaments.map((t) => (
+                  <div key={t.id} className="bg-[#0F1420] border border-[#1E2638] rounded-xl p-3 flex items-center justify-between text-xs gap-2">
+                    <div>
+                      <p className="font-black text-white">{t.title} ({t.maxSlots} Slots)</p>
+                      <p className="text-slate-400">{t.type} • ₹{t.fee} • Match: {t.matchDateTime}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          setEditingTourneyId(t.id);
+                          setTForm({
+                            title: t.title,
+                            type: t.type,
+                            fee: t.fee,
+                            prizePool: t.prizePool,
+                            regLastDate: t.regLastDate,
+                            matchDateTime: t.matchDateTime,
+                            maxSlots: t.maxSlots,
+                            rules: t.rules || ''
+                          });
+                        }}
+                        className="p-1.5 text-[#00F0FF]"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => updateStore((prev) => ({ ...prev, tournaments: prev.tournaments.filter((x) => x.id !== t.id) }))} className="p-1.5 text-[#FF2A5F]">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {adminTab === 'matches' && (
+              <div className="space-y-3 text-xs">
+                {matches.length === 0 ? (
+                  <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-6 text-center text-slate-400">
+                    Abhi koi real match pair nahi hua hai. Bracket mein 2 players add hone par match yahan aayega.
+                  </div>
+                ) : (
+                  matches.map((m, idx) => (
+                    <div key={m.id} className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[11px] font-black text-[#00F0FF] mr-1.5">{m.matchNo || idx + 1}.</span>
+                          <span className="font-black text-white">{m.p1Name} vs {m.p2Name}</span>
+                          <p className="text-[10px] text-slate-400 mt-0.5">{m.tournamentTitle} • {m.round}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button onClick={() => setChatMatch(m)} className="px-2.5 py-1.5 rounded-lg bg-[#00F0FF]/15 text-[#00F0FF] font-black">
+                            Open Chat
+                          </button>
+                          <button
+                            onClick={() => {
+                              updateStore((prev) => ({
+                                ...prev,
+                                matches: prev.matches.map((x) => (x.id === m.id ? { ...x, chatEnabled: !x.chatEnabled } : x))
+                              }));
+                              showToast(!m.chatEnabled ? 'Match Chat ON!' : 'Match Chat OFF!');
+                            }}
+                            className={`px-3 py-1.5 rounded-lg font-black flex items-center gap-1 ${m.chatEnabled ? 'bg-emerald-500 text-white' : 'bg-[#FF2A5F] text-white'}`}
+                          >
+                            {m.chatEnabled ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                            {m.chatEnabled ? 'ON' : 'OFF'}
+                          </button>
+                          <button
+                            onClick={() => updateStore((prev) => ({ ...prev, matches: prev.matches.filter((x) => x.id !== m.id) }))}
+                            className="p-1.5 text-[#FF2A5F]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {adminTab === 'users' && (
+              <div className="space-y-2">
+                {users.length === 0 ? (
+                  <div className="bg-[#0F1420] border border-dashed border-[#1E2638] rounded-2xl p-6 text-center text-xs text-slate-400">
+                    Abhi koi user register nahi hua hai.
+                  </div>
+                ) : (
+                  users.map((u) => (
+                    <div key={u.id} className="bg-[#0F1420] border border-[#1E2638] rounded-xl p-3 flex items-center justify-between text-xs gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AvatarCircle user={u} size="w-9 h-9" />
+                        <div className="min-w-0">
+                          <p className="font-black text-white truncate">{u.fcName} <span className="text-[#00F0FF]">@{u.insta}</span></p>
+                          <p className="text-slate-400">Status: {u.status} • {u.points || 0} PTS</p>
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5 shrink-0">
+                        {u.status !== 'Approved' && (
+                          <button onClick={() => handleApproveUser(u)} className="px-2.5 py-1 rounded-lg bg-emerald-500 text-white font-bold">Approve</button>
+                        )}
+                        <button onClick={() => handleRejectAndRemoveUser(u)} className="px-2.5 py-1 rounded-lg bg-[#FF2A5F] text-white font-bold">Reject</button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {adminTab === 'settings' && (
+              <div className="bg-[#0F1420] border border-[#1E2638] rounded-2xl p-4 space-y-3 text-xs">
+                <div className="flex items-center gap-2 font-black text-[#FFB800]">
+                  <Settings className="w-4 h-4" /> Brand, UPI & Prize Settings
+                </div>
+                <input value={settings.brandName} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, brandName: e.target.value } }))} placeholder="Brand Name" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input value={settings.prize1} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, prize1: e.target.value } }))} placeholder="Top 1 Prize" className="bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  <input value={settings.prize2} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, prize2: e.target.value } }))} placeholder="Top 2 Prize" className="bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  <input value={settings.prize3} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, prize3: e.target.value } }))} placeholder="Top 3 Prize" className="bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#00F0FF]/15 border border-[#00F0FF]/40 text-[#00F0FF] font-bold cursor-pointer">
+                    <Upload className="w-4 h-4" /> Upload Logo
+                    <input type="file" accept="image/*" className="hidden" onChange={handleBrandLogoUpload} />
+                  </label>
+                  <label className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#FFB800]/15 border border-[#FFB800]/40 text-[#FFB800] font-bold cursor-pointer">
+                    <Upload className="w-4 h-4" /> Upload QR
+                    <input type="file" accept="image/*" className="hidden" onChange={handleQrUpload} />
+                  </label>
+                </div>
+                <input value={settings.upiId} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, upiId: e.target.value } }))} placeholder="UPI ID" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                <input value={settings.instaLink} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, instaLink: e.target.value } }))} placeholder="Instagram Link" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                <textarea value={settings.rules} onChange={(e) => updateStore((prev) => ({ ...prev, settings: { ...prev.settings, rules: e.target.value } }))} placeholder="Global Rules" rows={3} className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                <div className="flex gap-2">
+                  <input value={newAnnouncement} onChange={(e) => setNewAnnouncement(e.target.value)} placeholder="New Announcement..." className="flex-1 bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-white" />
+                  <button
+                    onClick={() => {
+                      if (!newAnnouncement.trim()) return;
+                      updateStore((prev) => ({
+                        ...prev,
+                        announcements: [{ id: `ann-${Date.now()}`, text: newAnnouncement.trim(), date: 'Just Now' }, ...prev.announcements]
+                      }));
+                      setNewAnnouncement('');
+                      showToast('Announcement posted!');
+                    }}
+                    className="px-4 rounded-xl bg-[#FFB800] text-black font-black"
+                  >
+                    Post
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* ADMIN PASSWORD MODAL */}
+      {showAdminModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={handleAdminUnlock} className="w-full max-w-xs bg-[#0F1420] border border-[#FFB800]/50 rounded-2xl p-5 space-y-3">
+            <div className="flex justify-between items-center">
+              <h3 className="font-black text-[#FFB800] flex items-center gap-1.5"><Lock className="w-4 h-4" /> Admin Access</h3>
+              <button type="button" onClick={() => setShowAdminModal(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <input type="password" value={adminPassInput} onChange={(e) => setAdminPassInput(e.target.value)} placeholder="Enter Admin Password" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2.5 text-sm text-white" />
+            {adminPassErr && <p className="text-xs text-rose-400">{adminPassErr}</p>}
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-[#FFB800] text-black font-black text-sm">Unlock Panel</button>
+          </form>
+        </div>
+      )}
+
+      {/* UPI PAYMENT MODAL */}
+      {payModalTourney && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-sm bg-[#0F1420] border border-[#00F0FF]/40 rounded-3xl p-5 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="font-black text-white flex items-center gap-2"><CreditCard className="w-4 h-4 text-[#00F0FF]" /> Pay ₹{payModalTourney.fee} & Submit UTR</h3>
+              <button onClick={() => setPayModalTourney(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <div className="text-center space-y-2">
+              {settings.qrImage ? (
+                <img src={settings.qrImage} alt="UPI QR" className="w-44 h-44 mx-auto rounded-2xl bg-white p-1.5 object-contain" />
+              ) : (
+                <QRPlaceholderSVG text={settings.upiId} />
+              )}
+              <p className="text-[11px] font-mono text-slate-400">Order ID: <span className="text-white">{orderId}</span></p>
+            </div>
+            <div className="flex items-center justify-between bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-xs">
+              <span className="font-mono text-[#00F0FF]">{settings.upiId}</span>
+              <button onClick={() => copyText(settings.upiId, 'upi')} className="text-[#FFB800] font-bold flex items-center gap-1">
+                {copiedId === 'upi' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} Copy
+              </button>
+            </div>
+            <a
+              href={`upi://pay?pa=${encodeURIComponent(settings.upiId)}&pn=${encodeURIComponent(settings.brandName)}&am=${payModalTourney.fee}&cu=INR&tn=${orderId}`}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00F0FF] to-[#FF2A5F] text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg"
+            >
+              <ExternalLink className="w-4 h-4" /> Pay with UPI app
+            </a>
+            <form onSubmit={handleSubmitUtr} className="space-y-2 pt-2 border-t border-[#1E2638]">
+              <input value={utrInput} onChange={(e) => setUtrInput(e.target.value.replace(/\D/g, '').slice(0, 12))} placeholder="12-digit UTR number daalein" className="w-full bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2.5 text-sm font-mono text-white" />
+              {utrErr && <p className="text-[11px] text-rose-400">{utrErr}</p>}
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-500 text-white font-black text-sm">Submit 12-Digit UTR</button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* PRIVATE MATCH SMS CHAT MODAL */}
+      {chatMatch && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md h-[70vh] bg-[#0F1420] border border-[#00F0FF]/40 rounded-3xl flex flex-col overflow-hidden">
+            <div className="p-4 border-b border-[#1E2638] flex justify-between items-center">
+              <div>
+                <p className="text-sm font-black text-white">
+                  {chatMatch.matchNo ? `${chatMatch.matchNo}. ` : ''}{chatMatch.p1Name} vs {chatMatch.p2Name}
+                </p>
+                <p className="text-[10px] text-[#00F0FF]">{chatMatch.round} • {chatMatch.matchTime} • Private: 2 Players + Admin Only</p>
+              </div>
+              <button onClick={() => setChatMatch(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {(chats[chatMatch.id] || []).length === 0 ? (
+                <p className="text-center text-xs text-slate-500 mt-10">Abhi koi message nahi hai. Pehla SMS bhejein!</p>
+              ) : (
+                (chats[chatMatch.id] || []).map((c) => (
+                  <div key={c.id} className={`flex flex-col ${c.senderId === me?.id ? 'items-end' : 'items-start'}`}>
+                    <span className="text-[9px] text-slate-400 mb-0.5">{c.senderName} • {c.time}</span>
+                    <div className={`px-3.5 py-2 rounded-2xl text-xs max-w-[80%] ${c.senderId === me?.id ? 'bg-[#00F0FF] text-black font-bold' : 'bg-[#07090F] border border-[#1E2638] text-white'}`}>
+                      {c.text}
+                    </div>
+                  </div>
+                ))
+              )}
+              <div ref={chatEndRef} />
+            </div>
+            <form onSubmit={handleSendChat} className="p-3 border-t border-[#1E2638] flex gap-2">
+              <input value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder="Message likhein..." className="flex-1 bg-[#07090F] border border-[#1E2638] rounded-xl px-3 py-2 text-xs text-white" />
+              <button type="submit" className="p-2.5 rounded-xl bg-[#00F0FF] text-black"><Send className="w-4 h-4" /></button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RULES MODAL */}
+      {rulesModalTourney && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#0F1420] border border-[#1E2638] rounded-2xl p-5 space-y-3">
+            <div className="flex justify-between items-center">
+              <h3 className="font-black text-white">{rulesModalTourney.title} Rules</h3>
+              <button onClick={() => setRulesModalTourney(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <p className="text-xs text-slate-300 whitespace-pre-line leading-relaxed">{rulesModalTourney.rules}</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <CR7SportXInner />
+    </ErrorBoundary>
+  );
+}
